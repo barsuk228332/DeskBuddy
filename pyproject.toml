@@ -18,7 +18,7 @@ deskbuddy = "deskbuddy.app:main"
 include = ["deskbuddy*"]
 
 [tool.setuptools.data-files]
-"share/deskbuddy/qml" = ["qml/Main.qml"]
+"share/deskbuddy/qml" = ["qml/Main.qml", "qml/SettingSlider.qml", "qml/SettingCheckBox.qml"]
 "share/deskbuddy/kwin" = ["kwin/deskbuddy-events.js"]
 "share/deskbuddy/pets/byte" = ["pets/byte/pet.json", "pets/byte/icon.png"]
 "share/deskbuddy/pets/byte/sprites" = ["pets/byte/sprites/*.png"]
