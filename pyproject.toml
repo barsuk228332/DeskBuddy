@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deskbuddy"
+version = "0.1.0"
+description = "Your desktop. Your little friend."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = ["PySide6>=6.6", "psutil>=5.9"]
+
+[project.scripts]
+deskbuddy = "deskbuddy.app:main"
+
+[tool.setuptools.packages.find]
+include = ["deskbuddy*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

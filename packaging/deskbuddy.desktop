@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DeskBuddy
+Comment=Your desktop. Your little friend.
+Exec=deskbuddy
+Icon=deskbuddy
+Terminal=false
+Categories=Utility;
+StartupNotify=false
