@@ -71,6 +71,18 @@
       "frames": 4,
       "fps": 8,
       "loop": false
+    },
+    "rest": {
+      "file": "sprites/sit.png",
+      "frames": 4,
+      "fps": 3,
+      "loop": true
+    },
+    "explore": {
+      "file": "sprites/curious.png",
+      "frames": 4,
+      "fps": 7,
+      "loop": true
     }
   },
   "reactions": {

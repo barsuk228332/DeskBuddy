@@ -6,13 +6,14 @@ import logging
 import re
 import site
 import shutil
+import os
+import signal
 import sys
 import sysconfig
 from pathlib import Path
 
-from PySide6.QtCore import ClassInfo, QObject, Property, QTimer, Signal, Slot, QUrl
+from PySide6.QtCore import ClassInfo, QObject, Property, QSocketNotifier, QTimer, Signal, Slot, QUrl
 from PySide6.QtDBus import QDBusConnection
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtGui import QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -42,11 +43,14 @@ log = logging.getLogger("deskbuddy")
 @ClassInfo({"D-Bus Interface": "org.deskbuddy.DeskBuddy"})
 class Controller(QObject):
     stateChanged = Signal()
+    animationChanged = Signal()
     petChanged = Signal()
     visibleChanged = Signal()
     directionChanged = Signal()
     pausedChanged = Signal()
     settingsRequested = Signal()
+    personalityChanged = Signal()
+    displayModeChanged = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -62,6 +66,7 @@ class Controller(QObject):
         self._direction = 1
         self._frame = 0
         self._wake_signal = 0
+        self._personality = {"energy": 72, "mood": 66, "curiosity": 48, "boredom": 24, "fatigue": 18}
         self._dimension_cache: dict[str, tuple[int, int]] = {}
         self.behavior = BehaviorEngine()
         self.events = EventBus(cooldown=1.0)
@@ -86,7 +91,7 @@ class Controller(QObject):
         self.reaction_timer.timeout.connect(self.return_to_behavior)
         if not self.kwin_available:
             log.warning("KWin motion integration unavailable; autonomous desktop movement is disabled")
-        if not self.kwin_available:
+        if not self.kwin_available and self.settings.boolean("autonomy", True):
             self._schedule_behavior(1.0)
 
     @property
@@ -122,7 +127,16 @@ class Controller(QObject):
         return result
     def _get_frame_width(self): return self._frame_dimensions()[0]
     def _get_frame_height(self): return self._frame_dimensions()[1]
-    def _get_fps(self): return max(1, int(self._animation().get("fps", 6)))
+    def _get_fps(self):
+        fps = max(1, int(self._animation().get("fps", 6)))
+        movement = self.pet.get("movement", {})
+        if self._state in {"walk", "explore"}:
+            reference = max(1, float(movement.get("walk_speed", 40)))
+            fps *= self._get_walk_speed() / reference
+        elif self._state == "run":
+            reference = max(1, float(movement.get("run_speed", 90)))
+            fps *= self._get_run_speed() / reference
+        return max(1, min(30, round(fps)))
     def _get_direction(self): return self._direction
     def _get_size(self): return int(self.settings.number("size", self.pet.get("size", 96)))
     def _get_walk_speed(self): return self.settings.number("walk_speed", self.pet.get("movement", {}).get("walk_speed", 40))
@@ -133,6 +147,11 @@ class Controller(QObject):
     def _get_window_reactions(self): return self.settings.boolean("window_reactions", True)
     def _get_mouse_reactions(self): return self.settings.boolean("mouse_reactions", True)
     def _get_wake_signal(self): return self._wake_signal
+    def _get_display_mode(self): return self.settings.get("display_mode", "above")
+    def _get_kwin_available(self): return self.kwin_available
+    def _get_personality_summary(self):
+        p = self._personality
+        return f"E {p['energy']} · M {p['mood']} · C {p['curiosity']} · B {p['boredom']} · F {p['fatigue']}"
 
     def _get_source(self):
         folder = self.pets[self.index][0] if self.pets else ROOT / "pets" / "byte"
@@ -143,7 +162,7 @@ class Controller(QObject):
     paused = Property(bool, _get_paused, notify=pausedChanged)
     name = Property(str, _get_name, notify=petChanged)
     debug = Property(bool, _get_debug, notify=petChanged)
-    source = Property(str, _get_source, notify=stateChanged)
+    source = Property(str, _get_source, notify=animationChanged)
     frame = Property(int, _get_frame, notify=stateChanged)
     frames = Property(int, _get_frames, notify=stateChanged)
     frameWidth = Property(int, _get_frame_width, notify=stateChanged)
@@ -159,6 +178,9 @@ class Controller(QObject):
     windowReactions = Property(bool, _get_window_reactions, notify=petChanged)
     mouseReactions = Property(bool, _get_mouse_reactions, notify=petChanged)
     wakeSignal = Property(int, _get_wake_signal, notify=petChanged)
+    displayMode = Property(str, _get_display_mode, notify=displayModeChanged)
+    kwinAvailable = Property(bool, _get_kwin_available, notify=displayModeChanged)
+    personalitySummary = Property(str, _get_personality_summary, notify=personalityChanged)
 
     def _set_state(self, state: str) -> None:
         animations = self.pet.get("animations", {})
@@ -166,6 +188,7 @@ class Controller(QObject):
         if resolved != self._state:
             self._state, self._frame = resolved, 0
             self.stateChanged.emit()
+            self.animationChanged.emit()
             self._sync_frame_timer()
 
     def _sync_frame_timer(self) -> None:
@@ -189,6 +212,8 @@ class Controller(QObject):
         if not self.kwin_available:
             # Never render an apparent walk/run when no compositor can move the window.
             self._set_state(action.state.value if action.movement == "none" else "idle")
+            self._personality = {key: round(getattr(self.behavior.personality, key)) for key in self._personality}
+            self.personalityChanged.emit()
         self._schedule_behavior(action.duration + self.behavior.next_delay(self.frequency))
 
     @Slot()
@@ -221,6 +246,14 @@ class Controller(QObject):
             self.reaction_timer.stop()
             self._set_state(self._behavior_state)
             return
+        if name.startswith("needs:"):
+            try:
+                values = [int(value) for value in name.partition(":")[2].split(",")]
+                self._personality = dict(zip(("energy", "mood", "curiosity", "boredom", "fatigue"), values))
+                self.personalityChanged.emit()
+            except (TypeError, ValueError):
+                log.warning("Invalid KWin personality update: %s", name)
+            return
         if name == "direction_left":
             self._direction = -1
             self.directionChanged.emit()
@@ -244,6 +277,11 @@ class Controller(QObject):
         self._visible = not self._visible
         self.visibleChanged.emit()
         self._sync_frame_timer()
+        if not self.kwin_available:
+            if self._visible and not self._paused and self.settings.boolean("autonomy", True):
+                self._schedule_behavior(0.5)
+            else:
+                self.behavior_timer.stop()
 
     @Slot()
     def togglePause(self) -> None:
@@ -252,7 +290,7 @@ class Controller(QObject):
         self._sync_frame_timer()
         if self._paused:
             self.behavior_timer.stop()
-        elif not self.kwin_available:
+        elif not self.kwin_available and self._visible and self.settings.boolean("autonomy", True):
             self._schedule_behavior(0.5)
 
     @Slot()
@@ -262,6 +300,7 @@ class Controller(QObject):
             self._set_state("idle")
             self.petChanged.emit()
             self.stateChanged.emit()
+            self.animationChanged.emit()
 
     @Slot()
     def petClicked(self) -> None:
@@ -289,8 +328,22 @@ class Controller(QObject):
         if key == "debug":
             self._debug = bool(value)
         self.petChanged.emit()
-        if key == "action_frequency" and not self._paused and not self.kwin_available:
+        if key in {"walk_speed", "run_speed"}:
+            self._sync_frame_timer()
+        if key == "autonomy" and not self.kwin_available:
+            if bool(value) and self._visible and not self._paused:
+                self._schedule_behavior(0.5)
+            else:
+                self.behavior_timer.stop()
+        if key == "action_frequency" and not self._paused and self._visible and not self.kwin_available:
             self._schedule_behavior(0.5)
+
+    @Slot(str)
+    def setDisplayMode(self, mode: str) -> None:
+        if mode not in {"normal", "above", "desktop"}:
+            return
+        self.settings.set("display_mode", mode)
+        self.displayModeChanged.emit()
 
     @Slot(str)
     def importPackage(self, path: str) -> None:
@@ -299,6 +352,7 @@ class Controller(QObject):
             self.pets = self.manager.discover()
             self.petChanged.emit()
             self.stateChanged.emit()
+            self.animationChanged.emit()
         except Exception as exc:
             log.exception("Pet import failed: %s", exc)
 
@@ -322,8 +376,10 @@ class Controller(QObject):
         (target / "pet.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         self.pets = self.manager.discover()
         self.index = next((i for i, (_, pet) in enumerate(self.pets) if pet["id"] == safe_id), 0)
+        self._set_state("idle")
         self.petChanged.emit()
         self.stateChanged.emit()
+        self.animationChanged.emit()
 
     @Slot(str, name="notifyEvent")
     def notify_event(self, name: str) -> None:
@@ -342,6 +398,28 @@ def main() -> int:
     app.setApplicationName("DeskBuddy")
     app.setDesktopFileName("deskbuddy")
     app.setQuitOnLastWindowClosed(False)
+
+    # Wake Qt's event loop from POSIX termination signals. Writing a byte from
+    # the handler is async-signal-safe; actual Qt shutdown stays in the GUI loop.
+    signal_read, signal_write = os.pipe()
+    os.set_blocking(signal_read, False)
+    os.set_blocking(signal_write, False)
+
+    # CPython writes the signal number straight to this pipe in its low-level
+    # handler, so Qt wakes even while its C++ event loop is waiting.
+    signal.set_wakeup_fd(signal_write, warn_on_full_buffer=False)
+    signal.signal(signal.SIGINT, lambda *_args: None)
+    signal.signal(signal.SIGTERM, lambda *_args: None)
+    signal_notifier = QSocketNotifier(signal_read, QSocketNotifier.Type.Read, app)
+
+    def stop_from_signal(*_args):
+        try:
+            os.read(signal_read, 64)
+        except OSError:
+            pass
+        app.quit()
+
+    signal_notifier.activated.connect(stop_from_signal)
     controller = Controller()
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("buddy", controller)
@@ -360,6 +438,12 @@ def main() -> int:
     if QSystemTrayIcon.isSystemTrayAvailable():
         tray.show()
     app.aboutToQuit.connect(controller.shutdown)
+    def close_signal_pipe():
+        signal.set_wakeup_fd(-1)
+        os.close(signal_read)
+        os.close(signal_write)
+
+    app.aboutToQuit.connect(close_signal_pipe)
     return app.exec()
 
 

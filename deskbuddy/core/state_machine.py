@@ -13,6 +13,8 @@ class PetState(str, Enum):
     CURIOUS = "curious"
     DRAGGED = "dragged"
     CODING = "coding"
+    REST = "rest"
+    EXPLORE = "explore"
 
 
 class StateMachine:

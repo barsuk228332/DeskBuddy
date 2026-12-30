@@ -1,14 +1,14 @@
-# DeskBuddy 0.2.0
+# DeskBuddy 0.3.0
 
 **Your desktop. Your little friend.** A Linux desktop pet built with Python, PySide6, Qt Quick and an optional KDE KWin 6 script. Byte is the bundled original pixel badger.
 
-## What's new in 0.2.0
+## Personality update
 
-- Byte chooses weighted idle, walk, run, sit, sleep and curious actions with varied durations. KWin moves the actual top-level pet window through its scripting API, using the panel-aware placement area and a smooth 16 ms movement tick. Movement runs only when KWin integration loads successfully.
-- Reactions cover window open/close, active application, minimize/fullscreen, terminal/browser launch, mouse hover/click and drag. KWin sends coarse events only; window titles, contents and input are not collected.
-- Sprite sheets now play frame-by-frame with per-animation FPS/loop settings and nearest-neighbor rendering. Temporary frames exist for idle, walk, run, sit, sleep, happy, surprised, curious, dragged and coding.
-- Debug text is hidden by default. Right-click opens settings/pause/hide/quit. Behavior controls persist through Qt settings and apply immediately. `.deskpet` support remains compatible; missing state art falls back to idle.
-- Qt Quick Controls uses its built-in Basic style, avoiding a required `org.kde.desktop` import and mismatched system Qt style plugins.
+- A lightweight Utility AI tracks energy, mood, curiosity, boredom and fatigue. Scores, action priorities and per-action cooldowns shape wandering, running, sitting, resting, sleeping and exploring. Need values appear only in debug mode.
+- KWin continues to own window placement on Wayland. The pet chooses work-area targets across connected outputs and moves smoothly; walk/run speed affects both movement and the selected sprite animation. Autonomy can be disabled in settings.
+- Three stacking modes are available in settings and the pet's right-click menu: normal, always above (`keepAbove`) and desktop-only (`keepBelow`). KWin applies these modes without keyboard focus. Their exact appearance depends on the compositor and must be checked on the target Plasma release.
+- Ctrl+C, SIGINT and SIGTERM wake the Qt event loop through a signal pipe and close the app cleanly.
+- The current original temporary sprite sheets, animation FPS, nearest-neighbor rendering and `.deskpet` packages remain supported. Missing optional states fall back to idle.
 
 ## Arch Linux / CachyOS install
 
@@ -22,13 +22,13 @@ pip install .
 deskbuddy
 ```
 
-The wheel installs QML, Byte's pet files and the KWin script into the application data directory. No `QML_IMPORT_PATH` override is required. `scripts/install.sh` installs the app and XDG autostart entry; `scripts/uninstall.sh` removes the app and launcher but keeps pets/settings.
+The wheel installs QML, Byte's pet files and the KWin script into application data. No `QML_IMPORT_PATH` override is required. `scripts/install.sh` installs the app and XDG autostart entry; `scripts/uninstall.sh` removes the app and launcher but keeps pets/settings.
 
 ## KDE Plasma 6 Wayland diagnostics
 
-Launch `deskbuddy` from a terminal and check for `KWin script loaded` in the log. On a working KWin session the pet should wander within panel-aware monitor work areas, pause while the pointer is over it, and resume after the pointer leaves. Right-click the pet for settings. Toggle Debug to display state text.
+Launch `deskbuddy` from a terminal and check for `KWin script loaded` in the log. On a working KWin session the pet should wander within panel-aware work areas, pause while the pointer is over it, and resume after the pointer leaves. Right-click for settings, pause and stacking mode. Toggle Debug to display state and needs.
 
-If the log says KWin integration unavailable, confirm the session bus can reach `org.kde.KWin` and that KWin scripting is available. The app calls KWin directly over D-Bus; `qdbus6` is optional for manual inspection. The app deliberately reports movement unavailable instead of pretending QWindow positioning works. Validate `windowAdded`, minimize/fullscreen signals, multi-monitor work areas, pointer drag and autostart manually on CachyOS KDE Plasma 6 Wayland. KWin API behavior can vary between Plasma releases.
+If the log says KWin integration unavailable, confirm the session bus can reach `org.kde.KWin` and KWin scripting is available. The app talks to KWin directly over D-Bus; `qdbus6` is optional for manual inspection. The app reports movement unavailable instead of relying on client-side Wayland positioning. Validate walking across outputs, panel bounds, `keepAbove`/`keepBelow`, pointer drag, window events, fullscreen behavior and autostart manually on CachyOS KDE Plasma 6 Wayland. Wayland compositors may interpret stacking and desktop-only modes differently. Walking along window borders is not implemented.
 
 ## Pet format
 
@@ -41,4 +41,4 @@ python -m compileall -q deskbuddy main.py
 python -m pytest -q
 ```
 
-The offscreen environment can validate Python, tests and QML loading but cannot verify KWin-controlled geometry. There is no runtime network access or telemetry. License: MIT.
+An offscreen environment can validate Python, tests and QML loading but cannot verify KWin-controlled geometry or stacking. There is no runtime network access or telemetry. License: MIT.

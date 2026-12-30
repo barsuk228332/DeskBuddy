@@ -5,12 +5,13 @@ import QtQuick.Window
 
 Window {
     id: overlay
-    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+    flags: Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
     color: "transparent"
     title: "DeskBuddy|walk=" + buddy.walkSpeed + "|run=" + buddy.runSpeed
            + "|frequency=" + buddy.frequency + "|sleep=" + (buddy.allowSleep ? 1 : 0)
            + "|autonomy=" + (buddy.autonomy ? 1 : 0) + "|pause=" + (buddy.paused ? 1 : 0)
-           + "|wake=" + buddy.wakeSignal
+           + "|visible=" + (buddy.visible ? 1 : 0)
+           + "|wake=" + buddy.wakeSignal + "|display=" + buddy.displayMode
     width: buddy.size
     height: buddy.size
     visible: buddy.visible
@@ -51,6 +52,21 @@ Window {
             }
         }
     }
+    Connections {
+        target: buddy
+        function onAnimationChanged() {
+            sprite.opacity = 0.72
+            fadeIn.restart()
+        }
+    }
+    NumberAnimation {
+        id: fadeIn
+        target: sprite
+        property: "opacity"
+        to: 1.0
+        duration: 120
+        easing.type: Easing.OutQuad
+    }
 
     Rectangle {
         visible: buddy.debug
@@ -60,7 +76,7 @@ Window {
         color: "#dc18212d"
         width: debugLabel.implicitWidth + 12
         height: 20
-        Text { id: debugLabel; anchors.centerIn: parent; text: buddy.name + " · " + buddy.state; color: "white"; font.pixelSize: 10 }
+        Text { id: debugLabel; anchors.centerIn: parent; text: buddy.name + " · " + buddy.state + " · " + buddy.personalitySummary; color: "white"; font.pixelSize: 10 }
     }
 
     Menu {
@@ -68,6 +84,12 @@ Window {
         MenuItem { text: "Настройки"; onTriggered: { settingsWindow.visible = true; settingsWindow.raise() } }
         MenuItem { text: buddy.visible ? "Скрыть питомца" : "Показать питомца"; onTriggered: buddy.toggle() }
         MenuItem { text: buddy.paused ? "Продолжить" : "Пауза"; onTriggered: buddy.togglePause() }
+        Menu {
+            title: "Режим отображения"
+            MenuItem { text: "Обычный"; enabled: buddy.kwinAvailable; checkable: true; checked: buddy.displayMode === "normal"; onTriggered: buddy.setDisplayMode("normal") }
+            MenuItem { text: "Поверх окон"; enabled: buddy.kwinAvailable; checkable: true; checked: buddy.displayMode === "above"; onTriggered: buddy.setDisplayMode("above") }
+            MenuItem { text: "Только рабочий стол"; enabled: buddy.kwinAvailable; checkable: true; checked: buddy.displayMode === "desktop"; onTriggered: buddy.setDisplayMode("desktop") }
+        }
         MenuSeparator { }
         MenuItem { text: "Завершить DeskBuddy"; onTriggered: Qt.quit() }
     }
@@ -117,6 +139,16 @@ Window {
             CheckBox { text: "Реакции на окна"; checked: buddy.windowReactions; onToggled: buddy.updateSetting("window_reactions", checked) }
             CheckBox { text: "Реакции на мышь"; checked: buddy.mouseReactions; onToggled: buddy.updateSetting("mouse_reactions", checked) }
             CheckBox { text: "Отладка (имя и состояние)"; checked: buddy.debug; onToggled: buddy.updateSetting("debug", checked) }
+            Row {
+                spacing: 10
+                Text { text: "Отображение"; width: 150; anchors.verticalCenter: parent.verticalCenter; color: "#263246" }
+                ComboBox {
+                    enabled: buddy.kwinAvailable
+                    model: ["Обычный", "Поверх окон", "Только рабочий стол"]
+                    currentIndex: buddy.displayMode === "normal" ? 0 : buddy.displayMode === "desktop" ? 2 : 1
+                    onActivated: function(index) { buddy.setDisplayMode(index === 0 ? "normal" : index === 2 ? "desktop" : "above") }
+                }
+            }
             Row {
                 spacing: 8
                 Button { text: "Импорт .deskpet"; onClicked: importDialog.open() }
