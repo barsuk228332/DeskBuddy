@@ -8,7 +8,9 @@
 - KWin continues to own window placement on Wayland. The pet chooses work-area targets across connected outputs and moves smoothly; walk/run speed affects both movement and the selected sprite animation. Autonomy can be disabled in settings.
 - Three stacking modes are available in settings and the pet's right-click menu: normal, always above (`keepAbove`) and desktop-only (`keepBelow`). KWin applies these modes without keyboard focus. Their exact appearance depends on the compositor and must be checked on the target Plasma release.
 - Ctrl+C, SIGINT and SIGTERM wake the Qt event loop through a signal pipe and close the app cleanly.
-- The current original temporary sprite sheets, animation FPS, nearest-neighbor rendering and `.deskpet` packages remain supported. Missing optional states fall back to idle.
+- Sprite-sheet playback, per-animation FPS, nearest-neighbor rendering and `.deskpet` packages remain supported. Missing optional states fall back to idle.
+
+Byte's default artwork has since been replaced by the supplied Byte Deluxe package. Its ten original 1024×256 sheets and 256×256 icon are included unchanged; the built-in id remains `byte`. Per-animation FPS, including fractional rates such as 1.5 FPS for sleep, is retained. The selected pet id and its tray icon are restored across launches. `rest` uses the `sit` sheet and `explore` uses the `walk` sheet.
 
 ## Arch Linux / CachyOS install
 

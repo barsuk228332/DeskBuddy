@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import site
 import shutil
-import os
 import signal
 import sys
 import sysconfig
@@ -14,12 +14,13 @@ from pathlib import Path
 
 from PySide6.QtCore import ClassInfo, QObject, Property, QSocketNotifier, QTimer, Signal, Slot, QUrl
 from PySide6.QtDBus import QDBusConnection
-from PySide6.QtGui import QImageReader
+from PySide6.QtGui import QIcon, QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .core.behavior import BehaviorEngine
+from .animation.timing import frame_interval_ms
 from .core.events import EventBus
 from .core.settings import Settings
 from .integrations.kwin import KWinBridge
@@ -57,7 +58,8 @@ class Controller(QObject):
         self.settings = Settings()
         self.manager = PetManager(ROOT / "pets")
         self.pets = self.manager.discover()
-        self.index = 0
+        selected_id = str(self.settings.get("active_pet_id", "byte"))
+        self.index = next((i for i, (_, pet) in enumerate(self.pets) if pet.get("id") == selected_id), 0)
         self._state = "idle"
         self._behavior_state = "idle"
         self._visible = True
@@ -111,6 +113,11 @@ class Controller(QObject):
     def _get_visible(self): return self._visible
     def _get_paused(self): return self._paused
     def _get_name(self): return self.pet.get("name", "Byte")
+    def _get_icon_source(self):
+        folder = self.pets[self.index][0] if self.pets else ROOT / "pets" / "byte"
+        icon = folder / self.pet.get("icon", "icon.png")
+        if not icon.is_file(): icon = ROOT / "assets" / "icons" / "deskbuddy.png"
+        return QUrl.fromLocalFile(str(icon)).toString()
     def _get_debug(self): return self._debug
     def _get_frame(self): return self._frame
     def _get_frames(self): return max(1, int(self._animation().get("frames", 1)))
@@ -128,7 +135,7 @@ class Controller(QObject):
     def _get_frame_width(self): return self._frame_dimensions()[0]
     def _get_frame_height(self): return self._frame_dimensions()[1]
     def _get_fps(self):
-        fps = max(1, int(self._animation().get("fps", 6)))
+        fps = max(0.1, float(self._animation().get("fps", 6)))
         movement = self.pet.get("movement", {})
         if self._state in {"walk", "explore"}:
             reference = max(1, float(movement.get("walk_speed", 40)))
@@ -136,7 +143,7 @@ class Controller(QObject):
         elif self._state == "run":
             reference = max(1, float(movement.get("run_speed", 90)))
             fps *= self._get_run_speed() / reference
-        return max(1, min(30, round(fps)))
+        return max(0.1, min(30.0, fps))
     def _get_direction(self): return self._direction
     def _get_size(self): return int(self.settings.number("size", self.pet.get("size", 96)))
     def _get_walk_speed(self): return self.settings.number("walk_speed", self.pet.get("movement", {}).get("walk_speed", 40))
@@ -161,13 +168,14 @@ class Controller(QObject):
     visible = Property(bool, _get_visible, notify=visibleChanged)
     paused = Property(bool, _get_paused, notify=pausedChanged)
     name = Property(str, _get_name, notify=petChanged)
+    iconSource = Property(str, _get_icon_source, notify=petChanged)
     debug = Property(bool, _get_debug, notify=petChanged)
     source = Property(str, _get_source, notify=animationChanged)
     frame = Property(int, _get_frame, notify=stateChanged)
     frames = Property(int, _get_frames, notify=stateChanged)
     frameWidth = Property(int, _get_frame_width, notify=stateChanged)
     frameHeight = Property(int, _get_frame_height, notify=stateChanged)
-    fps = Property(int, _get_fps, notify=stateChanged)
+    fps = Property(float, _get_fps, notify=stateChanged)
     direction = Property(int, _get_direction, notify=directionChanged)
     size = Property(int, _get_size, notify=petChanged)
     walkSpeed = Property(float, _get_walk_speed, notify=petChanged)
@@ -195,7 +203,7 @@ class Controller(QObject):
         if not hasattr(self, "frame_timer"):
             return
         if self._visible and not self._paused and self._get_frames() > 1:
-            self.frame_timer.start(max(33, int(1000 / self._get_fps())))
+            self.frame_timer.start(max(33, frame_interval_ms(self._get_fps())))
         else:
             self.frame_timer.stop()
 
@@ -222,7 +230,11 @@ class Controller(QObject):
             return
         self._frame += 1
         if self._frame >= self.frames:
-            self._frame = 0 if self._animation().get("loop", True) else self.frames - 1
+            if self._animation().get("loop", True):
+                self._frame = 0
+            else:
+                self._frame = self.frames - 1
+                self.frame_timer.stop()
         self.stateChanged.emit()
 
     @Slot(str)
@@ -230,8 +242,11 @@ class Controller(QObject):
         if event == "pet_clicked" and self._behavior_state == "sleep":
             self._behavior_state = "idle"
         self._set_state(animation)
-        if self._state in {"happy", "surprised", "curious", "dragged"}:
-            self.reaction_timer.start(1400)
+        animation = self.pet.get("animations", {}).get(self._state, {})
+        if not animation.get("loop", True) or self._state in {"curious", "dragged"}:
+            fps = max(0.1, float(animation.get("fps", 6)))
+            frames = max(1, int(animation.get("frames", 1)))
+            self.reaction_timer.start(max(300, round(frames * 1000 / fps)))
 
     @Slot()
     def return_to_behavior(self) -> None:
@@ -297,6 +312,7 @@ class Controller(QObject):
     def nextPet(self) -> None:
         if self.pets:
             self.index = (self.index + 1) % len(self.pets)
+            self.settings.set("active_pet_id", self.pet.get("id", "byte"))
             self._set_state("idle")
             self.petChanged.emit()
             self.stateChanged.emit()
@@ -376,6 +392,7 @@ class Controller(QObject):
         (target / "pet.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         self.pets = self.manager.discover()
         self.index = next((i for i, (_, pet) in enumerate(self.pets) if pet["id"] == safe_id), 0)
+        self.settings.set("active_pet_id", self.pet.get("id", "byte"))
         self._set_state("idle")
         self.petChanged.emit()
         self.stateChanged.emit()
@@ -427,7 +444,15 @@ def main() -> int:
     if not engine.rootObjects():
         return 1
     tray = QSystemTrayIcon()
-    tray.setToolTip("DeskBuddy — " + controller.name)
+
+    def refresh_tray():
+        tray.setToolTip("DeskBuddy — " + controller.name)
+        icon_path = QUrl(controller.iconSource).toLocalFile()
+        if icon_path:
+            tray.setIcon(QIcon(icon_path))
+
+    refresh_tray()
+    controller.petChanged.connect(refresh_tray)
     menu = QMenu()
     menu.addAction("Показать / скрыть").triggered.connect(controller.toggle)
     menu.addAction("Пауза / продолжить").triggered.connect(controller.togglePause)
