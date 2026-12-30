@@ -7,15 +7,82 @@
   "description": "A little pixel badger",
   "icon": "icon.png",
   "size": 96,
-  "movement": {"walk_speed": 40, "run_speed": 90},
-  "animations": {
-    "idle": {"file": "sprites/idle.png", "frames": 1, "fps": 4, "loop": true},
-    "walk": {"file": "sprites/walk.png", "frames": 1, "fps": 6, "loop": true},
-    "sit": {"file": "sprites/sit.png", "frames": 1, "fps": 2, "loop": true},
-    "sleep": {"file": "sprites/sleep.png", "frames": 1, "fps": 2, "loop": true},
-    "happy": {"file": "sprites/happy.png", "frames": 1, "fps": 8, "loop": false},
-    "surprised": {"file": "sprites/surprised.png", "frames": 1, "fps": 6, "loop": false},
-    "coding": {"file": "sprites/coding.png", "frames": 1, "fps": 5, "loop": true}
+  "movement": {
+    "walk_speed": 40,
+    "run_speed": 90
   },
-  "reactions": {"window_opened": "surprised", "window_closed": "happy", "terminal_opened": "coding", "system_idle": "sleep", "pet_clicked": "happy"}
+  "animations": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "frames": 4,
+      "fps": 4,
+      "loop": true
+    },
+    "walk": {
+      "file": "sprites/walk.png",
+      "frames": 4,
+      "fps": 6,
+      "loop": true
+    },
+    "sit": {
+      "file": "sprites/sit.png",
+      "frames": 4,
+      "fps": 2,
+      "loop": true
+    },
+    "sleep": {
+      "file": "sprites/sleep.png",
+      "frames": 4,
+      "fps": 2,
+      "loop": true
+    },
+    "happy": {
+      "file": "sprites/happy.png",
+      "frames": 4,
+      "fps": 8,
+      "loop": false
+    },
+    "surprised": {
+      "file": "sprites/surprised.png",
+      "frames": 4,
+      "fps": 6,
+      "loop": false
+    },
+    "coding": {
+      "file": "sprites/coding.png",
+      "frames": 4,
+      "fps": 5,
+      "loop": true
+    },
+    "run": {
+      "file": "sprites/run.png",
+      "frames": 4,
+      "fps": 14,
+      "loop": true
+    },
+    "curious": {
+      "file": "sprites/curious.png",
+      "frames": 4,
+      "fps": 6,
+      "loop": true
+    },
+    "dragged": {
+      "file": "sprites/dragged.png",
+      "frames": 4,
+      "fps": 8,
+      "loop": false
+    }
+  },
+  "reactions": {
+    "window_opened": "surprised",
+    "window_closed": "happy",
+    "terminal_opened": "coding",
+    "system_idle": "sleep",
+    "pet_clicked": "happy",
+    "hover": "curious",
+    "active_window_changed": "curious",
+    "window_minimized": "curious",
+    "window_fullscreen": "surprised",
+    "browser_opened": "curious"
+  }
 }

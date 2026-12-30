@@ -1,18 +1,21 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Window
 import QtQuick.Dialogs
+import QtQuick.Window
 
 Window {
     id: overlay
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
     color: "transparent"
-    width: 120; height: 128
+    title: "DeskBuddy|walk=" + buddy.walkSpeed + "|run=" + buddy.runSpeed
+           + "|frequency=" + buddy.frequency + "|sleep=" + (buddy.allowSleep ? 1 : 0)
+           + "|autonomy=" + (buddy.autonomy ? 1 : 0) + "|pause=" + (buddy.paused ? 1 : 0)
+           + "|wake=" + buddy.wakeSignal
+    width: buddy.size
+    height: buddy.size
     visible: buddy.visible
     x: Screen.width - width - 48
     y: Screen.height - height - 90
-    property real dragX: 0
-    property real dragY: 0
 
     Image {
         id: sprite
@@ -22,69 +25,126 @@ Window {
         smooth: false
         mipmap: false
         cache: true
+        mirror: buddy.direction < 0
+        sourceClipRect: Qt.rect(buddy.frame * buddy.frameWidth, 0, buddy.frameWidth, buddy.frameHeight)
         MouseArea {
+            id: interaction
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             hoverEnabled: true
-            onClicked: buddy.petClicked()
-            onPressed: { overlay.dragX = mouse.x; overlay.dragY = mouse.y }
-            onPositionChanged: if (pressed) {
-                overlay.x += mouse.x - overlay.dragX
-                overlay.y += mouse.y - overlay.dragY
+            onEntered: buddy.hoverPet()
+            onPressed: function(mouse) {
+                if (mouse.button === Qt.RightButton) {
+                    petMenu.popup()
+                }
+            }
+            onClicked: function(mouse) {
+                if (mouse.button === Qt.LeftButton) buddy.petClicked()
+            }
+        }
+        DragHandler {
+            target: null
+            acceptedButtons: Qt.LeftButton
+            onActiveChanged: if (active) {
+                buddy.petDragged()
+                overlay.startSystemMove()
             }
         }
     }
+
     Rectangle {
+        visible: buddy.debug
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        radius: 8; color: "#dd18212d"
-        width: label.implicitWidth + 18; height: 23
-        Text { id: label; anchors.centerIn: parent; text: buddy.name + " · " + buddy.state; color: "white"; font.pixelSize: 11 }
+        radius: 5
+        color: "#dc18212d"
+        width: debugLabel.implicitWidth + 12
+        height: 20
+        Text { id: debugLabel; anchors.centerIn: parent; text: buddy.name + " · " + buddy.state; color: "white"; font.pixelSize: 10 }
+    }
+
+    Menu {
+        id: petMenu
+        MenuItem { text: "Настройки"; onTriggered: { settingsWindow.visible = true; settingsWindow.raise() } }
+        MenuItem { text: buddy.visible ? "Скрыть питомца" : "Показать питомца"; onTriggered: buddy.toggle() }
+        MenuItem { text: buddy.paused ? "Продолжить" : "Пауза"; onTriggered: buddy.togglePause() }
+        MenuSeparator { }
+        MenuItem { text: "Завершить DeskBuddy"; onTriggered: Qt.quit() }
     }
 
     Window {
         id: settingsWindow
-        width: 520; height: 420; visible: false
+        width: 500
+        height: 550
+        visible: false
         title: "DeskBuddy · Настройки"
         color: "#f3f5f8"
         flags: Qt.Window | Qt.WindowStaysOnTopHint
         Column {
-            anchors.fill: parent; anchors.margins: 20; spacing: 10
-            Text { text: "DeskBuddy"; font.pixelSize: 24; font.bold: true; color: "#182130" }
-            Text { text: "Your desktop. Your little friend."; color: "#596579" }
-            Row {
-                spacing: 8
-                Button { text: "Скрыть питомца"; onClicked: buddy.toggle() }
-                Button { text: "Следующий питомец"; onClicked: buddy.nextPet() }
-                Button { text: "Создать питомца"; onClicked: createDialog.open() }
-            }
-            Text { text: "Активный питомец: " + buddy.name + " · состояние: " + buddy.state; color: "#263246" }
-            Text { text: "Поведение"; font.bold: true; color: "#182130" }
+            anchors.fill: parent
+            anchors.margins: 20
+            spacing: 9
+            Text { text: "Поведение питомца"; font.pixelSize: 22; font.bold: true; color: "#182130" }
+            Text { text: "Активный питомец: " + buddy.name + " · " + buddy.state; color: "#596579" }
             Row {
                 spacing: 10
-                Text { text: "Скорость прогулок"; anchors.verticalCenter: parent.verticalCenter; color: "#263246" }
-                Slider { id: speed; from: 20; to: 140; value: 40; onMoved: buddy.setPreference("movement/walk_speed") }
+                Button { text: "Скрыть"; onClicked: buddy.toggle() }
+                Button { text: buddy.paused ? "Продолжить" : "Пауза"; onClicked: buddy.togglePause() }
+                Button { text: "Следующий питомец"; onClicked: buddy.nextPet() }
             }
-            CheckBox { text: "Скрывать питомца в полноэкранных приложениях"; checked: true; onToggled: buddy.setPreference("behavior/hide_fullscreen") }
-            CheckBox { text: "Экономный режим"; checked: false; onToggled: buddy.setPreference("behavior/eco") }
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: "#596579"; text: "На Wayland KWin управляет позиционированием поверх окон. Сквозные клики и произвольная геометрия чужих окон ограничены протоколом; DeskBuddy не заявляет неподдерживаемые функции." }
+            Row {
+                spacing: 8
+                Text { text: "Размер: " + Math.round(sizeSlider.value); width: 150; color: "#263246" }
+                Slider { id: sizeSlider; from: 48; to: 192; value: buddy.size; onMoved: buddy.updateSetting("size", Math.round(value)) }
+            }
+            Row {
+                spacing: 8
+                Text { text: "Ходьба: " + Math.round(walkSlider.value); width: 150; color: "#263246" }
+                Slider { id: walkSlider; from: 10; to: 140; value: buddy.walkSpeed; onMoved: buddy.updateSetting("walk_speed", value) }
+            }
+            Row {
+                spacing: 8
+                Text { text: "Бег: " + Math.round(runSlider.value); width: 150; color: "#263246" }
+                Slider { id: runSlider; from: 30; to: 260; value: buddy.runSpeed; onMoved: buddy.updateSetting("run_speed", value) }
+            }
+            Row {
+                spacing: 8
+                Text { text: "Частота действий: " + frequencySlider.value.toFixed(1); width: 150; color: "#263246" }
+                Slider { id: frequencySlider; from: 0.3; to: 2.5; value: buddy.frequency; onMoved: buddy.updateSetting("action_frequency", value) }
+            }
+            CheckBox { text: "Автономное поведение"; checked: buddy.autonomy; onToggled: buddy.updateSetting("autonomy", checked) }
+            CheckBox { text: "Разрешить сон"; checked: buddy.allowSleep; onToggled: buddy.updateSetting("allow_sleep", checked) }
+            CheckBox { text: "Реакции на окна"; checked: buddy.windowReactions; onToggled: buddy.updateSetting("window_reactions", checked) }
+            CheckBox { text: "Реакции на мышь"; checked: buddy.mouseReactions; onToggled: buddy.updateSetting("mouse_reactions", checked) }
+            CheckBox { text: "Отладка (имя и состояние)"; checked: buddy.debug; onToggled: buddy.updateSetting("debug", checked) }
             Row {
                 spacing: 8
                 Button { text: "Импорт .deskpet"; onClicked: importDialog.open() }
                 Button { text: "Экспорт .deskpet"; onClicked: exportDialog.open() }
             }
-        }
-        FileDialog { id: importDialog; title: "Импортировать питомца"; nameFilters: ["DeskBuddy pets (*.deskpet)"]; onAccepted: buddy.importPackage(selectedFile.toLocalFile()) }
-        FileDialog { id: exportDialog; title: "Экспортировать питомца"; fileMode: FileDialog.SaveFile; nameFilters: ["DeskBuddy pets (*.deskpet)"]; onAccepted: buddy.exportPackage(selectedFile.toLocalFile()) }
-        Dialog {
-            id: createDialog; title: "Новый питомец"; modal: true; standardButtons: Dialog.Ok | Dialog.Cancel; anchors.centerIn: parent
-            Column {
-                spacing: 8
-                TextField { id: petName; placeholderText: "Имя" }
-                TextField { id: petAuthor; placeholderText: "Автор" }
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: "#596579"
+                text: "KWin управляет перемещением окна и учитывает рабочую область панелей. Проверка оконных сигналов, нескольких мониторов и системного перетаскивания требует KDE Plasma 6 Wayland."
             }
-            onAccepted: buddy.createPet(petName.text, petAuthor.text)
+        }
+        FileDialog {
+            id: importDialog
+            title: "Импортировать питомца"
+            nameFilters: ["DeskBuddy pets (*.deskpet)"]
+            onAccepted: buddy.importPackage(selectedFile.toString())
+        }
+        FileDialog {
+            id: exportDialog
+            title: "Экспортировать питомца"
+            fileMode: FileDialog.SaveFile
+            nameFilters: ["DeskBuddy pets (*.deskpet)"]
+            onAccepted: buddy.exportPackage(selectedFile.toString())
         }
     }
-    Shortcut { sequence: "Ctrl+,"; onActivated: { settingsWindow.visible = true; settingsWindow.raise() } }
+    Connections {
+        target: buddy
+        function onSettingsRequested() { settingsWindow.visible = true; settingsWindow.raise() }
+    }
 }

@@ -1,29 +1,53 @@
 """DeskBuddy entry point and Qt/QML integration."""
 from __future__ import annotations
+
 import json
 import logging
-import random
+import re
+import site
+import shutil
 import sys
+import sysconfig
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QUrl
+
+from PySide6.QtCore import ClassInfo, QObject, Property, QTimer, Signal, Slot, QUrl
+from PySide6.QtDBus import QDBusConnection
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
-from PySide6.QtDBus import QDBusConnection, QDBusMessage
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .core.behavior import BehaviorEngine
 from .core.events import EventBus
 from .core.settings import Settings
-from .pets.manager import PetManager
 from .integrations.kwin import KWinBridge
+from .pets.importer import export_pet, import_pet
+from .pets.manager import PetManager
 
-ROOT = Path(__file__).resolve().parent.parent
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+def _resource_root() -> Path:
+    candidates = (
+        Path(__file__).resolve().parent.parent,
+        Path(sysconfig.get_path("data")) / "share" / "deskbuddy",
+        Path(site.getuserbase()) / "share" / "deskbuddy",
+    )
+    return next((candidate for candidate in candidates if (candidate / "qml" / "Main.qml").is_file()), candidates[0])
+
+
+ROOT = _resource_root()
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("deskbuddy")
 
 
+@ClassInfo({"D-Bus Interface": "org.deskbuddy.DeskBuddy"})
 class Controller(QObject):
     stateChanged = Signal()
     petChanged = Signal()
     visibleChanged = Signal()
+    directionChanged = Signal()
+    pausedChanged = Signal()
+    settingsRequested = Signal()
+
     def __init__(self) -> None:
         super().__init__()
         self.settings = Settings()
@@ -31,96 +55,263 @@ class Controller(QObject):
         self.pets = self.manager.discover()
         self.index = 0
         self._state = "idle"
+        self._behavior_state = "idle"
         self._visible = True
-        self.events = EventBus()
+        self._paused = False
+        self._debug = self.settings.boolean("debug", False)
+        self._direction = 1
+        self._frame = 0
+        self._wake_signal = 0
+        self._dimension_cache: dict[str, tuple[int, int]] = {}
+        self.behavior = BehaviorEngine()
+        self.events = EventBus(cooldown=1.0)
         self.events.subscribe(self.react)
-        self.events.publish("startup", "idle", 1)
-        self.events.dispatch_next()
         self.kw = KWinBridge()
-        self.kw.event.connect(lambda name: self.events.publish(name, self.reactions.get(name, "idle"), 4))
-        QDBusConnection.sessionBus().registerObject("/DeskBuddy", self, QDBusConnection.RegisterOption.ExportAllSlots)
-        QDBusConnection.sessionBus().registerService("org.deskbuddy.DeskBuddy")
-        self.kw.install_script()
-        self.timer = QTimer(self)
-        self.timer.setInterval(5000)
-        self.timer.timeout.connect(self.random_action)
-        self.timer.start()
+        self.kw.event.connect(self.on_kwin_event)
+        bus = QDBusConnection.sessionBus()
+        if not bus.registerObject("/DeskBuddy", self, QDBusConnection.RegisterOption.ExportAllSlots):
+            log.warning("Could not register DeskBuddy D-Bus object: %s", bus.lastError().message())
+        if not bus.registerService("org.deskbuddy.DeskBuddy"):
+            log.warning("Could not register DeskBuddy D-Bus service: %s", bus.lastError().message())
+        self.kwin_available = self.kw.install_script()
+
+        self.frame_timer = QTimer(self)
+        self.frame_timer.timeout.connect(self.advance_frame)
+        self._sync_frame_timer()
+        self.behavior_timer = QTimer(self)
+        self.behavior_timer.setSingleShot(True)
+        self.behavior_timer.timeout.connect(self.autonomous_action)
+        self.reaction_timer = QTimer(self)
+        self.reaction_timer.setSingleShot(True)
+        self.reaction_timer.timeout.connect(self.return_to_behavior)
+        if not self.kwin_available:
+            log.warning("KWin motion integration unavailable; autonomous desktop movement is disabled")
+        if not self.kwin_available:
+            self._schedule_behavior(1.0)
 
     @property
     def pet(self) -> dict:
-        return self.pets[self.index][1] if self.pets else {"name": "Byte", "animations": {"idle": {"file": "sprites/idle.png", "frames": 1, "fps": 1}}}
+        if self.pets:
+            return self.pets[self.index][1]
+        return {"id": "byte", "name": "Byte", "size": 96, "animations": {"idle": {"file": "sprites/idle.png", "frames": 1, "fps": 4}}}
+
     @property
     def reactions(self) -> dict:
         return self.pet.get("reactions", {})
+
+    def _animation(self) -> dict:
+        return self.pet.get("animations", {}).get(self._state) or self.pet.get("animations", {}).get("idle", {})
+
     def _get_state(self): return self._state
     def _get_visible(self): return self._visible
+    def _get_paused(self): return self._paused
     def _get_name(self): return self.pet.get("name", "Byte")
+    def _get_debug(self): return self._debug
+    def _get_frame(self): return self._frame
+    def _get_frames(self): return max(1, int(self._animation().get("frames", 1)))
+    def _frame_dimensions(self):
+        folder = self.pets[self.index][0] if self.pets else ROOT / "pets" / "byte"
+        path = str(folder / self._animation().get("file", "sprites/idle.png"))
+        if path in self._dimension_cache:
+            return self._dimension_cache[path]
+        reader = QImageReader(path)
+        size = reader.size()
+        count = self._get_frames()
+        result = (max(1, size.width() // count), max(1, size.height())) if size.isValid() else (96, 96)
+        self._dimension_cache[path] = result
+        return result
+    def _get_frame_width(self): return self._frame_dimensions()[0]
+    def _get_frame_height(self): return self._frame_dimensions()[1]
+    def _get_fps(self): return max(1, int(self._animation().get("fps", 6)))
+    def _get_direction(self): return self._direction
+    def _get_size(self): return int(self.settings.number("size", self.pet.get("size", 96)))
+    def _get_walk_speed(self): return self.settings.number("walk_speed", self.pet.get("movement", {}).get("walk_speed", 40))
+    def _get_run_speed(self): return self.settings.number("run_speed", self.pet.get("movement", {}).get("run_speed", 90))
+    def _get_frequency(self): return self.settings.number("action_frequency", 1.0)
+    def _get_allow_sleep(self): return self.settings.boolean("allow_sleep", True)
+    def _get_autonomy(self): return self.settings.boolean("autonomy", True)
+    def _get_window_reactions(self): return self.settings.boolean("window_reactions", True)
+    def _get_mouse_reactions(self): return self.settings.boolean("mouse_reactions", True)
+    def _get_wake_signal(self): return self._wake_signal
+
     def _get_source(self):
         folder = self.pets[self.index][0] if self.pets else ROOT / "pets" / "byte"
-        anim = self.pet.get("animations", {}).get(self._state) or self.pet["animations"].get("idle", {})
-        return QUrl.fromLocalFile(str(folder / anim.get("file", "sprites/idle.png"))).toString()
+        return QUrl.fromLocalFile(str(folder / self._animation().get("file", "sprites/idle.png"))).toString()
+
     state = Property(str, _get_state, notify=stateChanged)
     visible = Property(bool, _get_visible, notify=visibleChanged)
+    paused = Property(bool, _get_paused, notify=pausedChanged)
     name = Property(str, _get_name, notify=petChanged)
+    debug = Property(bool, _get_debug, notify=petChanged)
     source = Property(str, _get_source, notify=stateChanged)
-    @Slot(str)
-    def react(self, event: str, animation: str) -> None:
-        available = self.pet.get("animations", {})
-        self._state = animation if animation in available else "idle"
+    frame = Property(int, _get_frame, notify=stateChanged)
+    frames = Property(int, _get_frames, notify=stateChanged)
+    frameWidth = Property(int, _get_frame_width, notify=stateChanged)
+    frameHeight = Property(int, _get_frame_height, notify=stateChanged)
+    fps = Property(int, _get_fps, notify=stateChanged)
+    direction = Property(int, _get_direction, notify=directionChanged)
+    size = Property(int, _get_size, notify=petChanged)
+    walkSpeed = Property(float, _get_walk_speed, notify=petChanged)
+    runSpeed = Property(float, _get_run_speed, notify=petChanged)
+    frequency = Property(float, _get_frequency, notify=petChanged)
+    allowSleep = Property(bool, _get_allow_sleep, notify=petChanged)
+    autonomy = Property(bool, _get_autonomy, notify=petChanged)
+    windowReactions = Property(bool, _get_window_reactions, notify=petChanged)
+    mouseReactions = Property(bool, _get_mouse_reactions, notify=petChanged)
+    wakeSignal = Property(int, _get_wake_signal, notify=petChanged)
+
+    def _set_state(self, state: str) -> None:
+        animations = self.pet.get("animations", {})
+        resolved = state if state in animations else "idle"
+        if resolved != self._state:
+            self._state, self._frame = resolved, 0
+            self.stateChanged.emit()
+            self._sync_frame_timer()
+
+    def _sync_frame_timer(self) -> None:
+        if not hasattr(self, "frame_timer"):
+            return
+        if self._visible and not self._paused and self._get_frames() > 1:
+            self.frame_timer.start(max(33, int(1000 / self._get_fps())))
+        else:
+            self.frame_timer.stop()
+
+    def _schedule_behavior(self, seconds: float) -> None:
+        if not self._paused:
+            self.behavior_timer.start(max(500, round(seconds * 1000)))
+
+    @Slot()
+    def autonomous_action(self) -> None:
+        if self._paused or not self._visible or not self.settings.boolean("autonomy", True):
+            self._schedule_behavior(3)
+            return
+        action = self.behavior.next_action(self.settings.boolean("allow_sleep", True), self.frequency)
+        if not self.kwin_available:
+            # Never render an apparent walk/run when no compositor can move the window.
+            self._set_state(action.state.value if action.movement == "none" else "idle")
+        self._schedule_behavior(action.duration + self.behavior.next_delay(self.frequency))
+
+    @Slot()
+    def advance_frame(self) -> None:
+        if not self._visible or self._paused or self.frames <= 1:
+            return
+        self._frame += 1
+        if self._frame >= self.frames:
+            self._frame = 0 if self._animation().get("loop", True) else self.frames - 1
         self.stateChanged.emit()
-        QTimer.singleShot(1300, self.return_idle)
-    @Slot()
-    def return_idle(self):
-        self._state = "idle"
-        self.stateChanged.emit()
-    @Slot()
-    def random_action(self):
-        if self._visible and random.random() < 0.30:
-            state = random.choice(["walk", "sit", "idle"])
-            self.events.publish("wander", state, 1)
-            self.events.dispatch_next()
-    @Slot()
-    def toggle(self):
-        self._visible = not self._visible
-        self.visibleChanged.emit()
-    @Slot()
-    def nextPet(self):
-        if self.pets:
-            self.index = (self.index + 1) % len(self.pets)
-            self.petChanged.emit(); self.stateChanged.emit()
-    @Slot()
-    def petClicked(self):
-        self.events.publish("pet_clicked", self.reactions.get("pet_clicked", "happy"), 6)
-        self.events.dispatch_next()
-    @Slot(float, float)
-    def move(self, x: float, y: float):
-        screens = QGuiApplication.screens()
-        screen = next((s for s in screens if s.geometry().contains(int(x), int(y))), QGuiApplication.primaryScreen())
-        bounds = screen.availableGeometry()
-        return min(max(x, bounds.left()), bounds.right()-90), min(max(y, bounds.top()), bounds.bottom()-110)
 
     @Slot(str)
-    def setPreference(self, key: str):
-        self.settings.set(key, True)
+    def react(self, event: str, animation: str) -> None:
+        if event == "pet_clicked" and self._behavior_state == "sleep":
+            self._behavior_state = "idle"
+        self._set_state(animation)
+        if self._state in {"happy", "surprised", "curious", "dragged"}:
+            self.reaction_timer.start(1400)
+
+    @Slot()
+    def return_to_behavior(self) -> None:
+        if not self._paused:
+            self._set_state(self._behavior_state)
+
     @Slot(str)
-    def importPackage(self, path: str):
-        from .pets.importer import import_pet
-        try:
-            import_pet(Path(path), self.manager.user_root)
-            self.pets = self.manager.discover()
-            self.petChanged.emit(); self.stateChanged.emit()
-        except Exception as exc:
-            log.warning("Pet import failed: %s", exc)
-    @Slot(str)
-    def exportPackage(self, path: str):
-        from .pets.importer import export_pet
+    def on_kwin_event(self, name: str) -> None:
+        log.info("KWin event: %s", name)
+        if name.startswith("behavior_"):
+            self._behavior_state = name.removeprefix("behavior_")
+            self.reaction_timer.stop()
+            self._set_state(self._behavior_state)
+            return
+        if name == "direction_left":
+            self._direction = -1
+            self.directionChanged.emit()
+            return
+        if name == "direction_right":
+            self._direction = 1
+            self.directionChanged.emit()
+            return
+        fallbacks = {
+            "window_opened": "surprised", "window_closed": "happy",
+            "active_window_changed": "curious", "window_minimized": "curious",
+            "window_fullscreen": "surprised", "terminal_opened": "coding",
+            "browser_opened": "curious",
+        }
+        if name in fallbacks and self.settings.boolean("window_reactions", True):
+            self.events.publish(name, self.reactions.get(name, fallbacks[name]), 4)
+            self.events.dispatch_next()
+
+    @Slot()
+    def toggle(self) -> None:
+        self._visible = not self._visible
+        self.visibleChanged.emit()
+        self._sync_frame_timer()
+
+    @Slot()
+    def togglePause(self) -> None:
+        self._paused = not self._paused
+        self.pausedChanged.emit()
+        self._sync_frame_timer()
+        if self._paused:
+            self.behavior_timer.stop()
+        elif not self.kwin_available:
+            self._schedule_behavior(0.5)
+
+    @Slot()
+    def nextPet(self) -> None:
         if self.pets:
-            export_pet(self.pets[self.index][0], Path(path))
+            self.index = (self.index + 1) % len(self.pets)
+            self._set_state("idle")
+            self.petChanged.emit()
+            self.stateChanged.emit()
+
+    @Slot()
+    def petClicked(self) -> None:
+        self._wake_signal += 1
+        self.petChanged.emit()
+        animation = "happy" if self._state != "sleep" else "happy"
+        self.events.publish("pet_clicked", self.reactions.get("pet_clicked", animation), 8)
+        self.events.dispatch_next()
+
+    @Slot()
+    def hoverPet(self) -> None:
+        if self.settings.boolean("mouse_reactions", True) and self._state not in {"sleep", "happy", "surprised"}:
+            self.events.publish("hover", self.reactions.get("hover", "curious"), 2)
+            self.events.dispatch_next()
+
+    @Slot()
+    def petDragged(self) -> None:
+        self.events.publish("dragged", "dragged", 5)
+        self.events.dispatch_next()
+
+    @Slot(str, "QVariant")
+    def updateSetting(self, key: str, value) -> None:
+        key = key.removeprefix("behavior/")
+        self.settings.set(key, value)
+        if key == "debug":
+            self._debug = bool(value)
+        self.petChanged.emit()
+        if key == "action_frequency" and not self._paused and not self.kwin_available:
+            self._schedule_behavior(0.5)
+
+    @Slot(str)
+    def importPackage(self, path: str) -> None:
+        try:
+            import_pet(Path(QUrl(path).toLocalFile() or path), self.manager.user_root)
+            self.pets = self.manager.discover()
+            self.petChanged.emit()
+            self.stateChanged.emit()
+        except Exception as exc:
+            log.exception("Pet import failed: %s", exc)
+
+    @Slot(str)
+    def exportPackage(self, path: str) -> None:
+        if self.pets:
+            target = Path(QUrl(path).toLocalFile() or path)
+            if target.suffix != ".deskpet":
+                target = target.with_suffix(".deskpet")
+            export_pet(self.pets[self.index][0], target)
+
     @Slot(str, str)
-    def createPet(self, name: str, author: str):
-        """Create a valid custom pet using replaceable bundled starter art."""
-        import shutil
-        import re
+    def createPet(self, name: str, author: str) -> None:
         safe_id = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-") or "new-pet"
         target = self.manager.user_root / safe_id
         if target.exists():
@@ -129,19 +320,27 @@ class Controller(QObject):
         data = json.loads((target / "pet.json").read_text(encoding="utf-8"))
         data.update(id=safe_id, name=name.strip() or "My Pet", author=author.strip() or "You")
         (target / "pet.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.pets = self.manager.discover(); self.index = next((i for i, (_, p) in enumerate(self.pets) if p["id"] == safe_id), 0)
-        self.petChanged.emit(); self.stateChanged.emit()
+        self.pets = self.manager.discover()
+        self.index = next((i for i, (_, pet) in enumerate(self.pets) if pet["id"] == safe_id), 0)
+        self.petChanged.emit()
+        self.stateChanged.emit()
+
     @Slot(str, name="notifyEvent")
-    def notify_event(self, name: str):
-        if name in {"window_opened", "window_closed", "active_window_changed"}:
-            animation = self.reactions.get(name, "surprised" if name == "window_opened" else "idle")
-            self.events.publish(name, animation, 4)
-            self.events.dispatch_next()
+    def notify_event(self, name: str) -> None:
+        self.on_kwin_event(name)
+
+    @Slot()
+    def shutdown(self) -> None:
+        self.kw.stop_script()
 
 
 def main() -> int:
+    # Avoid loading KDE's org.kde.desktop plugin from a system Qt tree that may
+    # not match the Qt libraries bundled by PySide6.
+    QQuickStyle.setStyle("Basic")
     app = QApplication(sys.argv)
     app.setApplicationName("DeskBuddy")
+    app.setDesktopFileName("deskbuddy")
     app.setQuitOnLastWindowClosed(False)
     controller = Controller()
     engine = QQmlApplicationEngine()
@@ -152,15 +351,17 @@ def main() -> int:
     tray = QSystemTrayIcon()
     tray.setToolTip("DeskBuddy — " + controller.name)
     menu = QMenu()
-    toggle = menu.addAction("Показать / скрыть")
-    toggle.triggered.connect(controller.toggle)
+    menu.addAction("Показать / скрыть").triggered.connect(controller.toggle)
+    menu.addAction("Пауза / продолжить").triggered.connect(controller.togglePause)
     menu.addAction("Следующий питомец").triggered.connect(controller.nextPet)
-    menu.addAction("Открыть настройки").triggered.connect(lambda: engine.rootObjects()[0].raise_())
+    menu.addAction("Открыть настройки").triggered.connect(controller.settingsRequested.emit)
     menu.addAction("Завершить").triggered.connect(app.quit)
     tray.setContextMenu(menu)
     if QSystemTrayIcon.isSystemTrayAvailable():
         tray.show()
+    app.aboutToQuit.connect(controller.shutdown)
     return app.exec()
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

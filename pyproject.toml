@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deskbuddy"
-version = "0.1.0"
+version = "0.2.0"
 description = "Your desktop. Your little friend."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,12 @@ deskbuddy = "deskbuddy.app:main"
 
 [tool.setuptools.packages.find]
 include = ["deskbuddy*"]
+
+[tool.setuptools.data-files]
+"share/deskbuddy/qml" = ["qml/Main.qml"]
+"share/deskbuddy/kwin" = ["kwin/deskbuddy-events.js"]
+"share/deskbuddy/pets/byte" = ["pets/byte/pet.json", "pets/byte/icon.png"]
+"share/deskbuddy/pets/byte/sprites" = ["pets/byte/sprites/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

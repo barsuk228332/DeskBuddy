@@ -12,3 +12,9 @@ class Settings:
     def set(self, key: str, value: object) -> None:
         self._settings.setValue(key, value)
 
+    def boolean(self, key: str, default: bool) -> bool:
+        return self._settings.value(key, default, type=bool)
+
+    def number(self, key: str, default: float) -> float:
+        return self._settings.value(key, default, type=float)
+

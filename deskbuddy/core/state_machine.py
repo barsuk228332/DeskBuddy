@@ -1,8 +1,8 @@
 """Pet state transitions."""
-from enum import StrEnum
+from enum import Enum
 
 
-class PetState(StrEnum):
+class PetState(str, Enum):
     IDLE = "idle"
     WALK = "walk"
     RUN = "run"
@@ -10,6 +10,8 @@ class PetState(StrEnum):
     SLEEP = "sleep"
     HAPPY = "happy"
     SURPRISED = "surprised"
+    CURIOUS = "curious"
+    DRAGGED = "dragged"
     CODING = "coding"
 
 
